@@ -82,7 +82,8 @@ echo "• SSH-порт(ы): $SSH_PORTS"
 # $4 в выводе ss — local_address:port; loopback (127.0.0.1, [::1]) ufw и так
 # пропускает по умолчанию, их не перечисляем.
 extract_ports() { # $1 = ss-флаги (tln / uln)
-  ss -H "$1" 2>/dev/null | awk '{print $4}' | while IFS= read -r LA; do
+  # '-$1': флаги ss обязаны идти с дефисом, иначе ss читает их как фильтр и падает
+  ss -H "-$1" 2>/dev/null | awk '{print $4}' | while IFS= read -r LA; do
     [ -n "$LA" ] || continue
     ADDR=${LA%:*}
     PORT=${LA##*:}
@@ -94,8 +95,8 @@ extract_ports() { # $1 = ss-флаги (tln / uln)
     echo "$PORT"
   done | sort -un
 }
-TCP_LISTENERS=$(extract_ports tln)
-UDP_LISTENERS=$(extract_ports uln)
+TCP_LISTENERS=$(extract_ports tln) || { echo "ОШИБКА: не удалось получить список TCP-слушателей (ss) — ничего не изменено." >&2; exit 1; }
+UDP_LISTENERS=$(extract_ports uln) || { echo "ОШИБКА: не удалось получить список UDP-слушателей (ss) — ничего не изменено." >&2; exit 1; }
 
 # ── Чужой не-ufw фаервол? (ufw может перекрыть его правилами) ───────────────
 UFW_ACTIVE=0
