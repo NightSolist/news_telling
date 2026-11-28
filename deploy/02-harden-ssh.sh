@@ -16,24 +16,29 @@ set -euo pipefail
 ORIG_ARGS=("$@")
 usage() {
   cat <<'EOF'
-Использование: sudo ./02-harden-ssh.sh <деплой-пользователь> [--force]
+Использование: sudo ./02-harden-ssh.sh <деплой-пользователь> [опции]
 
   <деплой-пользователь>  пользователь, чей вход проверяется ДО и ПОСЛЕ изменений
                          (создан скриптом 01-create-user.sh)
+  --login-tested         подтвердить, что вход ssh <пользователь>@<ip> из
+                         отдельного окна терминала УЖЕ проверен вручную
+                         (без терминала этот флаг обязателен)
   --force                продолжить, несмотря на предупреждения
                          (другие аккаунты с рабочей оболочкой / неудачный
-                         автотест входа). Используйте только понимая риск.
+                         сквозной автотест). Используйте только понимая риск.
 EOF
 }
 
 DEPLOY_USER=""
 FORCE=0
+LOGIN_TESTED=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --force)    FORCE=1 ;;
-    -h|--help)  usage; exit 0 ;;
-    -*)         echo "Неизвестный флаг: $1" >&2; usage >&2; exit 1 ;;
+    --force)        FORCE=1 ;;
+    --login-tested) LOGIN_TESTED=1 ;;
+    -h|--help)      usage; exit 0 ;;
+    -*)             echo "Неизвестный флаг: $1" >&2; usage >&2; exit 1 ;;
     *)
       if [ -n "$DEPLOY_USER" ]; then echo "Лишний аргумент: $1" >&2; exit 1; fi
       DEPLOY_USER="$1" ;;
@@ -73,17 +78,75 @@ if [ -n "$OTHER_ACCOUNTS" ]; then
   fi
 fi
 
-test_ssh_login() { # $1 = пользователь; 0 = вход работает
-  ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-    -o ConnectTimeout=5 "$1@127.0.0.1" true 2>/dev/null
+# ── Подтверждение входа с ЛИЧНОЙ машины ─────────────────────────────────────
+# Скрипт физически не может проверить ваш приватный ключ (он на вашей машине,
+# в authorized_keys лежит только публичная часть). Поэтому:
+#   • сквозной автотест ниже доказывает, что sshd и права устроены верно;
+#   • а вход ИМЕННО вашим ключом вы подтверждаете сами из отдельного окна.
+# Это главный барьер от «запирания» root.
+if [ "$LOGIN_TESTED" -ne 1 ]; then
+  if [ -t 0 ]; then
+    cat <<EOF
+
+Перед закрытием root войдите из ОТДЕЛЬНОГО окна терминала:
+    ssh $DEPLOY_USER@<ip-сервера>
+EOF
+    read -r -p "Если вход успешен, введите 'да': " LOGIN_ANS
+    case "$LOGIN_ANS" in
+      да|Да|DA|da|y|Y|yes|Yes) ;;
+      *) echo "Отмена: вход не подтверждён. Ничего не изменено."; exit 1 ;;
+    esac
+  else
+    echo "ОШИБКА: нет терминала для подтверждения входа." >&2
+    echo "Проверьте вход вручную и запустите с --login-tested:" >&2
+    echo "  sudo ./02-harden-ssh.sh $DEPLOY_USER --login-tested" >&2
+    exit 1
+  fi
+fi
+
+# ── Пробный ключ для сквозного теста ─────────────────────────────────────────
+# Приватного ключа пользователя на сервере нет (он на его машине) — временный
+# пробный ключ проверяет, что sshd принимает pubkey для этого пользователя.
+PROBE_KEY="/root/.ssh/probe_$DEPLOY_USER"
+PROBE_PUB="$PROBE_KEY.pub"
+if [ ! -s "$PROBE_KEY" ]; then
+  install -d -m 700 /root/.ssh
+  ssh-keygen -q -t ed25519 -N "" -C "loopback-probe" -f "$PROBE_KEY"
+fi
+AUTH_FILE="$DEPLOY_HOME/.ssh/authorized_keys"
+PROBE_LINE=$(cat "$PROBE_PUB")
+if ! grep -qxF "$PROBE_LINE" "$AUTH_FILE" 2>/dev/null; then
+  echo "$PROBE_LINE" >> "$AUTH_FILE"
+fi
+cleanup_probe() {
+  if [ -n "${PROBE_LINE:-}" ] && [ -f "${AUTH_FILE:-}" ] \
+     && grep -qxF "$PROBE_LINE" "$AUTH_FILE" 2>/dev/null; then
+    grep -vxF "$PROBE_LINE" "$AUTH_FILE" > "$AUTH_FILE.tmp" 2>/dev/null || true
+    chown "$DEPLOY_USER:$DEPLOY_USER" "$AUTH_FILE.tmp" 2>/dev/null || true
+    chmod 600 "$AUTH_FILE.tmp" 2>/dev/null || true
+    mv -f "$AUTH_FILE.tmp" "$AUTH_FILE" 2>/dev/null || true
+  fi
+}
+trap cleanup_probe EXIT
+
+SSH_TEST_PORTS=$( { sshd -T 2>/dev/null | awk '/^port /{print $2}'; echo 22; } \
+  | grep -E '^[0-9]+$' | sort -un | tr '\n' ' ' )
+test_ssh_login() { # 0 = sshd принял пробный ключ деплой-пользователя
+  local p
+  for p in $SSH_TEST_PORTS; do
+    ssh -i "$PROBE_KEY" -o IdentitiesOnly=yes -o BatchMode=yes \
+      -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+      -o ConnectTimeout=5 -p "$p" "$DEPLOY_USER@127.0.0.1" true 2>/dev/null && return 0
+  done
+  return 1
 }
 
-if ! test_ssh_login "$DEPLOY_USER"; then
-  echo "ОШИБКА: предварительная проверка входа '$DEPLOY_USER@127.0.0.1' не прошла." >&2
-  echo "Закрывать root нельзя, пока не подтверждён вход новым пользователем." >&2
-  echo "Если вход вручную работает (ssh-agent и т.п.) — повторите с --force." >&2
+if ! test_ssh_login; then
+  echo "ОШИБКА: сквозной тест входа '$DEPLOY_USER' (пробный ключ через sshd) не прошёл." >&2
+  echo "Проверьте: sshd запущен, права на ~/.ssh, нет AllowUsers/DenyUsers, мешающих входу." >&2
+  echo "Закрывать root нельзя. Если вход с вашей машины работает — повторите с --force." >&2
   [ "$FORCE" -eq 1 ] || exit 1
-  echo "⚠ Продолжаю по --force (вход не подтверждёт автоматикой)."
+  echo "⚠ Продолжаю по --force (сквозной тест не подтверждён)."
 fi
 
 # ── Бэкап ────────────────────────────────────────────────────────────────────
@@ -240,12 +303,13 @@ else
   echo "✓ Вход '$DEPLOY_USER@127.0.0.1' после изменений работает"
 fi
 
-# ── Доказательство, что root закрыт ──────────────────────────────────────────
+# ── Доказательство, что root закрыт: эффективные настройки ПОСЛЕ reload ─────
+EFF=$(sshd -T 2>/dev/null || true)
 echo "$EFF" | grep -E '^(permitrootlogin|passwordauthentication|pubkeyauthentication) ' | sed 's/^/    /' || true
-if test_ssh_login root; then
-  echo "⚠ ВНИМАНИЕ: root@127.0.0.1 всё ещё проходит — проверьте sshd -T вручную!"
+if echo "$EFF" | grep -q '^permitrootlogin no$' && echo "$EFF" | grep -q '^passwordauthentication no$'; then
+  echo "✓ Root и парольный вход по SSH закрыты (sshd -T после reload)"
 else
-  echo "✓ Root-вход по SSH закрыт"
+  echo "⚠ Ожидаемые значения не подтвердились — проверьте sshd -T вручную!"
 fi
 
 if [ -n "$BK_D" ]; then

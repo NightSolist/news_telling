@@ -103,24 +103,31 @@ fi
 
 # ── 1. SSH-ключи: источник выбираем ДО каких-либо изменений ─────────────────
 # Приоритет: --key > --key-file > authorized_keys от root.
-TMPSRC=$(mktemp)
-trap 'rm -f "$TMPSRC"' EXIT
-
-if [ -n "$INLINE_KEY" ]; then
-  printf '%s\n' "$INLINE_KEY" > "$TMPSRC"
-  echo "• SSH-ключ принят из --key"
-elif [ -n "$KEY_FILE" ]; then
-  if [ ! -s "$KEY_FILE" ]; then
-    echo "ОШИБКА: файл ключа пуст или не найден: $KEY_FILE" >&2
-    exit 1
-  fi
-  cp "$KEY_FILE" "$TMPSRC"
-  echo "• SSH-ключ(и) взяты из $KEY_FILE"
-elif [ -s "/root/.ssh/authorized_keys" ]; then
-  cp /root/.ssh/authorized_keys "$TMPSRC"
-  echo "• SSH-ключи взяты из /root/.ssh/authorized_keys"
+# Если у существующего пользователя ключи УЖЕ есть и флаги не заданы —
+# источник не нужен (можно повторять скрипт без --key, например для --docker).
+TMPSRC=""
+if [ "$EXISTS" -eq 1 ] && [ -z "$INLINE_KEY" ] && [ -z "$KEY_FILE" ] \
+   && [ -s "$EX_HOME/.ssh/authorized_keys" ]; then
+  echo "• SSH-ключи у пользователя уже есть ($EX_HOME/.ssh/authorized_keys) — источник не требуется"
 else
-  cat >&2 <<EOF
+  TMPSRC=$(mktemp)
+  trap 'if [ -n "${TMPSRC:-}" ]; then rm -f "$TMPSRC"; fi' EXIT
+
+  if [ -n "$INLINE_KEY" ]; then
+    printf '%s\n' "$INLINE_KEY" > "$TMPSRC"
+    echo "• SSH-ключ принят из --key"
+  elif [ -n "$KEY_FILE" ]; then
+    if [ ! -s "$KEY_FILE" ]; then
+      echo "ОШИБКА: файл ключа пуст или не найден: $KEY_FILE" >&2
+      exit 1
+    fi
+    cp "$KEY_FILE" "$TMPSRC"
+    echo "• SSH-ключ(и) взяты из $KEY_FILE"
+  elif [ -s "/root/.ssh/authorized_keys" ]; then
+    cp /root/.ssh/authorized_keys "$TMPSRC"
+    echo "• SSH-ключи взяты из /root/.ssh/authorized_keys"
+  else
+    cat >&2 <<EOF
 ОШИБКА: передать нечего — SSH-ключи не найдены:
   • /root/.ssh/authorized_keys пуст или отсутствует
   • флаги --key / --key-file не заданы
@@ -132,12 +139,13 @@ else
   sudo ./01-create-user.sh $USER_NAME --docker --key "\$(cat ~/.ssh/id_ed25519.pub)"
   sudo ./01-create-user.sh $USER_NAME --docker --key-file /home/<юзер>/.ssh/authorized_keys
 EOF
-  exit 1
-fi
+    exit 1
+  fi
 
-if [ ! -s "$TMPSRC" ]; then
-  echo "ОШИБКА: выбранный источник ключей пуст." >&2
-  exit 1
+  if [ ! -s "$TMPSRC" ]; then
+    echo "ОШИБКА: выбранный источник ключей пуст." >&2
+    exit 1
+  fi
 fi
 
 # ── 2. Группа sudo ───────────────────────────────────────────────────────────
@@ -169,23 +177,26 @@ AUTH="$HOME_DIR/.ssh/authorized_keys"
 
 install -d -m 700 -o "$USER_NAME" -g "$USER_NAME" "$HOME_DIR/.ssh"
 
-if [ ! -s "$AUTH" ]; then
-  install -m 600 -o "$USER_NAME" -g "$USER_NAME" "$TMPSRC" "$AUTH"
-  echo "• SSH-ключи записаны в $AUTH"
-else
-  ADDED=0
-  while IFS= read -r LINE; do
-    [ -n "$LINE" ] || continue
-    if ! grep -qxF "$LINE" "$AUTH" 2>/dev/null; then
-      echo "$LINE" >> "$AUTH"
-      ADDED=1
-    fi
-  done < "$TMPSRC"
-  if [ "$ADDED" -eq 1 ]; then echo "• Добавлены недостающие SSH-ключи"; else echo "• SSH-ключи уже на месте"; fi
-  chown "$USER_NAME:$USER_NAME" "$AUTH"
-  chmod 600 "$AUTH"
+if [ -n "$TMPSRC" ]; then
+  if [ ! -s "$AUTH" ]; then
+    install -m 600 -o "$USER_NAME" -g "$USER_NAME" "$TMPSRC" "$AUTH"
+    echo "• SSH-ключи записаны в $AUTH"
+  else
+    ADDED=0
+    while IFS= read -r LINE; do
+      [ -n "$LINE" ] || continue
+      if ! grep -qxF "$LINE" "$AUTH" 2>/dev/null; then
+        echo "$LINE" >> "$AUTH"
+        ADDED=1
+      fi
+    done < "$TMPSRC"
+    if [ "$ADDED" -eq 1 ]; then echo "• Добавлены недостающие SSH-ключи"; else echo "• SSH-ключи уже на месте"; fi
+    chown "$USER_NAME:$USER_NAME" "$AUTH"
+    chmod 600 "$AUTH"
+  fi
+  rm -f "$TMPSRC"
+  TMPSRC=""
 fi
-rm -f "$TMPSRC"
 
 [ -s "$AUTH" ] || { echo "ОШИБКА: $AUTH пуст — входить будет нечем." >&2; exit 1; }
 
@@ -218,6 +229,14 @@ echo
 echo "--- Проверки ---"
 FAIL=0
 
+# Формат ключей: ловит оборванный ключ (например, при вставке из буфера).
+if ssh-keygen -l -f "$AUTH" >/dev/null 2>&1; then
+  echo "✓ SSH-ключи в authorized_keys корректны (ssh-keygen -l)"
+else
+  echo "✗ В authorized_keys есть повреждённая строка-ключ (оборванная вставка?)"
+  FAIL=1
+fi
+
 if runuser -u "$USER_NAME" -- sudo -n true 2>/dev/null; then
   echo "✓ sudo работает без пароля"
 else
@@ -225,25 +244,63 @@ else
   FAIL=1
 fi
 
+# Сквозной тест входа: приватного ключа пользователя на сервере НЕТ
+# (он на вашей машине), поэтому кладём временный пробный ключ, логинимся
+# и сразу убираем — в authorized_keys остаётся только ваш ключ.
+# Тест доказывает: sshd, права на файлы и authorized_keys устроены верно.
+# Работоспособность ИМЕННО вашего ключа проверяется входом с вашей машины.
+SSH_TEST_PORTS=$( { sshd -T 2>/dev/null | awk '/^port /{print $2}'; echo 22; } \
+  | grep -E '^[0-9]+$' | sort -un | tr '\n' ' ' )
+PROBE_KEY="/root/.ssh/probe_$USER_NAME"
+PROBE_PUB="$PROBE_KEY.pub"
+
 if [ "$SKIP_CHECK" -eq 1 ]; then
   echo "⚠ Автопроверка SSH пропущена (--skip-check) — проверьте вход ВРУЧНУЮ (см. ниже)."
 else
-  if ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-      -o ConnectTimeout=5 "$USER_NAME@127.0.0.1" true 2>/dev/null; then
-    echo "✓ Вход по SSH ключу на 127.0.0.1 работает"
+  if [ ! -s "$PROBE_KEY" ]; then
+    install -d -m 700 /root/.ssh
+    ssh-keygen -q -t ed25519 -N "" -C "loopback-probe" -f "$PROBE_KEY"
+  fi
+  PROBE_LINE=$(cat "$PROBE_PUB")
+  PROBE_ADDED=0
+  if ! grep -qxF "$PROBE_LINE" "$AUTH" 2>/dev/null; then
+    echo "$PROBE_LINE" >> "$AUTH"
+    PROBE_ADDED=1
+  fi
+
+  PROBE_OK=1
+  for TP in $SSH_TEST_PORTS; do
+    if ssh -i "$PROBE_KEY" -o IdentitiesOnly=yes -o BatchMode=yes \
+        -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+        -o ConnectTimeout=5 -p "$TP" "$USER_NAME@127.0.0.1" true 2>/dev/null; then
+      PROBE_OK=0
+      break
+    fi
+  done
+  if [ "$PROBE_OK" -eq 0 ]; then
+    echo "✓ Сквозной вход по ключу на 127.0.0.1 работает (sshd + права + authorized_keys)"
   else
-    echo "✗ Вход по SSH ключу на 127.0.0.1 НЕ работает."
-    echo "  Возможно, ключ передан не тот или sshd слушает не localhost."
-    echo "  Проверьте вход вручную (см. ниже) и повторите с --skip-check, если он работает."
+    echo "✗ Сквозной вход по ключу НЕ работает — sshd не принял пробный ключ."
+    echo "  (Это не про ваш ключ — он проверяется только входом с вашей машины.)"
     FAIL=1
+  fi
+
+  # Убираем пробный ключ обратно.
+  if [ "$PROBE_ADDED" -eq 1 ]; then
+    grep -vxF "$PROBE_LINE" "$AUTH" > "$AUTH.tmp" || true
+    chown "$USER_NAME:$USER_NAME" "$AUTH.tmp"
+    chmod 600 "$AUTH.tmp"
+    mv "$AUTH.tmp" "$AUTH"
   fi
 fi
 
 if [ "$FAIL" -ne 0 ]; then
   cat >&2 <<EOF
 
-Ни на один шаг с закрытием root не переходите, пока не получите рабочий вход:
+Проверьте вход с вашей машины:
   ssh $USER_NAME@<ip-сервера>
+Если он работает — перезапустите скрипт с --skip-check.
+И только потом переходите к шагу 2 (02-harden-ssh.sh).
 EOF
   exit 1
 fi
