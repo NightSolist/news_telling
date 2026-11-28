@@ -1,0 +1,56 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: app_db
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d app_db"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@db:5432/app_db
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_WEBHOOK_SECRET: ${TELEGRAM_WEBHOOK_SECRET:-}
+      CRON_SECRET: ${CRON_SECRET:-}
+    ports:
+      - "3000:3000"
+
+  # Режим A: long-polling (работает без HTTPS и домена)
+  bot-poll:
+    image: node:22-alpine
+    restart: unless-stopped
+    depends_on:
+      - app
+    environment:
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_POLL_SECRET: ${TELEGRAM_WEBHOOK_SECRET:-}
+      APP_BASE_URL: http://app:3000
+    command: ["node", "scripts/telegram-poll.mjs"]
+
+  # Регулярная рассылка подписчикам
+  dispatcher:
+    image: node:22-alpine
+    restart: unless-stopped
+    depends_on:
+      - app
+    environment:
+      APP_BASE_URL: http://app:3000
+      CRON_SECRET: ${CRON_SECRET:-}
+      DISPATCH_INTERVAL_MS: "60000"
+    command: ["node", "scripts/dispatch-loop.mjs"]
+
+volumes:
+  pgdata:
