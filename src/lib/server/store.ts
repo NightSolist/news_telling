@@ -393,7 +393,67 @@ export async function restoreSource(payload: {
 /** ── Подписки Telegram-бота ─────────────────────────────────────── */
 
 export async function ensureSchema(): Promise<void> {
+  // Полная схема (зеркало src/db/schema.ts): в docker-потоке drizzle push
+  // не выполняется, поэтому таблицы создаём сами — idempotentно, при первом
+  // обращении. Порядок важен: sources → articles (FK) → runs → subscriptions.
   await db.execute(sql`
+    create table if not exists sources (
+      id serial primary key,
+      key text not null,
+      name text not null,
+      org text not null default '',
+      kind text not null default 'rss',
+      feed_url text not null,
+      handle text not null default '',
+      site_url text not null,
+      beat text not null default 'world',
+      lang text not null default 'ru',
+      tier text not null default 'primary',
+      enabled boolean not null default true,
+      last_fetched_at timestamptz,
+      last_status text not null default 'idle',
+      last_error text,
+      last_latency_ms integer not null default 0,
+      items_ingested integer not null default 0,
+      created_at timestamptz not null default now()
+    );
+    create unique index if not exists sources_key_uq on sources (key);
+
+    create table if not exists articles (
+      id serial primary key,
+      source_id integer not null references sources(id) on delete cascade,
+      guid text not null default '',
+      url text not null,
+      canonical_url text not null,
+      title text not null,
+      content text not null default '',
+      author text not null default '',
+      lang text not null default 'ru',
+      simhash text not null default '',
+      word_count integer not null default 0,
+      views integer,
+      published_at timestamptz not null,
+      fetched_at timestamptz not null default now()
+    );
+    create unique index if not exists articles_canonical_uq on articles (canonical_url);
+    create index if not exists articles_published_idx on articles (published_at);
+    create index if not exists articles_source_idx on articles (source_id);
+
+    create table if not exists runs (
+      id serial primary key,
+      kind text not null default 'refresh',
+      started_at timestamptz not null default now(),
+      finished_at timestamptz,
+      sources_ok integer not null default 0,
+      sources_failed integer not null default 0,
+      fetched integer not null default 0,
+      inserted integer not null default 0,
+      duplicates integer not null default 0,
+      clusters integer not null default 0,
+      topics integer not null default 0,
+      detail jsonb not null default '{}'
+    );
+
     create table if not exists subscriptions (
       chat_id text primary key,
       chat_title text not null default '',

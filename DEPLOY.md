@@ -42,6 +42,10 @@ curl -s localhost:3000/api/health # {"ok":true}
 curl -s localhost:3000/api/state | head -c 200
 ```
 
+> Схема БД создаётся автоматически при первом обращении
+> (`create table if not exists` в коде приложения) — отдельный
+> `drizzle-kit push` для compose не нужен.
+
 Готово: веб-сводка на `http://<ip>:3000`, бот отвечает на команды.
 
 ---
