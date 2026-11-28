@@ -81,8 +81,37 @@ EOF
   exit 1
 fi
 
-COMPOSE="docker compose"
-docker compose version >/dev/null 2>&1 || COMPOSE="docker-compose"
+# ── compose ──────────────────────────────────────────────────────────────────
+# Пакет docker.io НЕ включает compose — проверяем оба варианта явно и честно
+# сообщаем, если нет ни того, ни другого (иначе 'command not found' без контекста).
+COMPOSE=""
+if docker compose version >/dev/null 2>&1; then
+  COMPOSE="docker compose"
+elif command -v docker-compose >/dev/null 2>&1; then
+  COMPOSE="docker-compose"
+else
+  cat >&2 <<'EOF'
+ОШИБКА: не найден ни `docker compose` (v2), ни `docker-compose` (v1).
+Пакет docker.io ставит только движок — compose устанавливается отдельно.
+
+Установите ЛЮБОЙ из вариантов (можно от deploy — sudo без пароля):
+
+  # 1) пакет из репозитория:
+  sudo apt-get update -qq && sudo apt-get install -y docker-compose-v2 \
+    || sudo apt-get install -y docker-compose
+
+  # 2) либо официальный бинарник (работает всегда):
+  sudo mkdir -p /usr/local/lib/docker/cli-plugins
+  sudo curl -fsSL "https://github.com/docker/compose/releases/latest/download/docker-compose-linux-$(uname -m)" \
+    -o /usr/local/lib/docker/cli-plugins/docker-compose
+  sudo chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+
+  # проверка и повтор:
+  docker compose version || docker-compose version
+  ./04-deploy-app.sh
+EOF
+  exit 1
+fi
 
 # ── Поднимаем ────────────────────────────────────────────────────────────────
 echo "• $COMPOSE up -d --build (сборка Next.js может занять несколько минут)..."

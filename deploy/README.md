@@ -250,6 +250,12 @@ cat /home/ubuntu/.ssh/authorized_keys 2>/dev/null
 
 ```bash
 apt-get install -y docker.io && systemctl enable --now docker
+# compose в docker.io НЕ входит — нужен отдельно (любой из вариантов):
+apt-get install -y docker-compose-v2 || apt-get install -y docker-compose
+# либо официальный бинарник (работает всегда):
+#   mkdir -p /usr/local/lib/docker/cli-plugins
+#   curl -fsSL "https://github.com/docker/compose/releases/latest/download/docker-compose-linux-$(uname -m)" \
+#     -o /usr/local/lib/docker/cli-plugins/docker-compose && chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
 # если пакета нет в репозиториях: curl -fsSL https://get.docker.com | sh
 cd /root/news_telling/deploy
 ./01-create-user.sh deploy --docker
