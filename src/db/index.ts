@@ -3,7 +3,11 @@ import { Pool } from "pg";
 
 const databaseUrl = process.env.DATABASE_URL;
 
-if (!databaseUrl) {
+// При next build запросов к БД нет — не роняем сборку без DATABASE_URL
+// (в docker-сборке переменных compose нет: они подставляются в рантайме).
+const isBuildPhase = process.env.NEXT_PHASE === "phase-production-build";
+
+if (!databaseUrl && !isBuildPhase) {
   throw new Error("DATABASE_URL is required");
 }
 

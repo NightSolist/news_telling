@@ -2,6 +2,7 @@ node_modules
 .next
 .git
 *.log
+.env
 .env.local
 tmp
 Dockerfile
