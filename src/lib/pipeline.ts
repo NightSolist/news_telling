@@ -12,6 +12,7 @@ import {
   type Vector,
 } from "./text";
 import { scoreTopics, TOPIC_MAP, TOPICS, type Topic, type TopicId } from "./topics";
+import { escapeHtmlAttr, truncateTelegramHtml } from "@/lib/server/telegramHtml";
 
 export type ArticleInput = {
   id: number;
@@ -616,7 +617,7 @@ export function digestToTelegramHtml(digest: DigestResult, params: EngineParams)
   for (const section of digest.sections) {
     lines.push(`<b>${escapeHtml(section.topic.label)}</b>`);
     for (const cluster of section.clusters) {
-      lines.push(`• <a href="${cluster.headlineUrl}">${escapeHtml(cluster.headline)}</a>`);
+      lines.push(`• <a href="${escapeHtmlAttr(cluster.headlineUrl)}">${escapeHtml(cluster.headline)}</a>`);
       for (const sentence of cluster.summary.slice(0, 2)) {
         lines.push(`  ${escapeHtml(sentence.text)} <i>(${escapeHtml(sentence.sourceName)})</i>`);
       }
@@ -626,5 +627,6 @@ export function digestToTelegramHtml(digest: DigestResult, params: EngineParams)
     lines.push("");
   }
   const out = lines.join("\n");
-  return out.length > 12000 ? `${out.slice(0, 11900)}\n…` : out;
+  // Усечение без разрыва HTML-тегов (слепой slice рвал <a> и ронял Telegram).
+  return truncateTelegramHtml(out, 12000);
 }

@@ -12,30 +12,7 @@ export async function GET() {
   });
 }
 
-function chunkText(text: string, limit = 4000): string[] {
-  if (text.length <= limit) return [text];
-  const chunks: string[] = [];
-  const lines = text.split("\n");
-  let current = "";
-  for (const line of lines) {
-    if (line.length > limit) {
-      if (current) {
-        chunks.push(current);
-        current = "";
-      }
-      for (let i = 0; i < line.length; i += limit) chunks.push(line.slice(i, i + limit));
-      continue;
-    }
-    if ((current + "\n" + line).length > limit) {
-      chunks.push(current);
-      current = line;
-    } else {
-      current = current ? `${current}\n${line}` : line;
-    }
-  }
-  if (current) chunks.push(current);
-  return chunks;
-}
+import { splitTelegramHtml } from "@/lib/server/telegramHtml";
 
 export async function POST(request: Request) {
   const token = process.env.TELEGRAM_BOT_TOKEN;
@@ -53,7 +30,7 @@ export async function POST(request: Request) {
   const text = (body.text ?? "").trim();
   if (!text) return Response.json({ error: "Текст сводки пуст" }, { status: 400 });
 
-  const chunks = chunkText(text);
+  const chunks = splitTelegramHtml(text);
   let sent = 0;
   for (const chunk of chunks) {
     const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
