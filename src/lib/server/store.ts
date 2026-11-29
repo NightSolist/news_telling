@@ -5,6 +5,7 @@ import { SEED_ARTICLES, SEED_SOURCES } from "@/db/seed";
 import { canonicalizeUrl, docTokens, simhash64 } from "@/lib/text";
 import type { ArticleInput } from "@/lib/pipeline";
 import { fetchFeed, fetchTelegramChannel, normalizeHandle } from "./feeds";
+import { unmojibake } from "@/lib/sourceImport";
 
 let seedPromise: Promise<void> | null = null;
 
@@ -81,7 +82,10 @@ async function doSeed(): Promise<void> {
 
 export async function listSources(): Promise<SourceRow[]> {
   await ensureSeeded();
-  return db.select().from(sources).orderBy(sources.name);
+  const rows = await db.select().from(sources).orderBy(sources.name);
+  // Лечение старых строк, импортированных из Excel-мусора («РџРѕ…»):
+  // при чтении восстанавливаем кириллицу, чистые значения не меняются.
+  return rows.map((r) => ({ ...r, name: unmojibake(r.name), org: unmojibake(r.org) }));
 }
 
 export async function listArticleInputs(): Promise<ArticleInput[]> {

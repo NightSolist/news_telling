@@ -97,16 +97,47 @@ function detectBeat(raw: string): TopicId {
   return BEAT_ALIASES[key] ?? (TOPIC_IDS.has(key) ? (key as TopicId) : "world");
 }
 
+/** Обратное «лечение» кракозябры: UTF-8-байты, прочитанные Excel как
+ *  windows-1251 («РџРѕР» вместо «По…»). Если строка — валидный UTF-8
+ *  после обратной cp1251-таблицы и содержит кириллицу — это был мусор,
+ *  возвращаем оригинал; иначе исходный текст не трогаем. */
+const CP1251_BYTE_BY_CHAR = new Map<string, number>();
+try {
+  const decoder = new TextDecoder("windows-1251");
+  for (let b = 0; b < 256; b++) {
+    CP1251_BYTE_BY_CHAR.set(decoder.decode(new Uint8Array([b])), b);
+  }
+} catch {
+  // Браузер без windows-1251 — просто не чиним (см. ниже, все пути безопасны).
+}
+
+export function unmojibake(text: string): string {
+  if (!/[Ѐ-ӿ]/.test(text) || CP1251_BYTE_BY_CHAR.size === 0) return text;
+  const bytes: number[] = [];
+  for (const ch of text) {
+    const b = CP1251_BYTE_BY_CHAR.get(ch);
+    if (b === undefined) return text;
+    bytes.push(b);
+  }
+  try {
+    const decoded = new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(bytes));
+    // Валидный UTF-8 из «cp1251-байтов» + кириллица = уверен признак мусора.
+    return /[Ѐ-ӿ]/.test(decoded) ? decoded : text;
+  } catch {
+    return text;
+  }
+}
+
 function validateAndBuild(
   line: number,
   raw: string,
   fields: Record<string, string>,
 ): ParsedImportRow {
-  const name = (fields.name ?? "").trim();
-  const feedUrl = (fields.feedUrl ?? "").trim();
+  const name = unmojibake((fields.name ?? "").trim());
+  const feedUrl = unmojibake((fields.feedUrl ?? "").trim());
   const kind = detectKind(fields.kind ?? "", feedUrl);
-  const siteUrl = (fields.siteUrl ?? "").trim() || feedUrl;
-  const org = (fields.org ?? "").trim() || "Пресс-служба";
+  const siteUrl = unmojibake((fields.siteUrl ?? "").trim()) || feedUrl;
+  const org = unmojibake((fields.org ?? "").trim()) || "Пресс-служба";
   const beat = detectBeat(fields.beat ?? "");
   const lang = detectLang(fields.lang ?? "");
 
@@ -367,7 +398,9 @@ export function parseSourcesFile(fileName: string, text: string): ParsedImportRo
   return hasDelimiters ? parseDelimited(trimmed) : parseLineList(trimmed);
 }
 
-export const CSV_TEMPLATE = `name,kind,feed_url,site_url,beat,lang,org
+// ﻿ — UTF-8 BOM: без него Excel (Windows) открывает файл как cp1251
+// и кириллица превращается в «РџРѕ…». Парсер BOM отрезает (trim()).
+export const CSV_TEMPLATE = `﻿name,kind,feed_url,site_url,beat,lang,org
 ТАСС,rss,https://tass.ru/rss,https://tass.ru,world,ru,Информационное агентство
 РИА Новости TG,telegram,@rian_ru,,,world,ru,
 Мой источник,rss,https://example.org/rss/news,https://example.org,economy,ru,Пресс-служба
