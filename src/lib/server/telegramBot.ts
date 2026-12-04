@@ -1,5 +1,7 @@
 /** Клиент Telegram Bot API: отправка сообщений и настройка вебхука. */
 
+import { splitTelegramHtml } from "./telegramHtml";
+
 const API = "https://api.telegram.org";
 
 function token(): string {
@@ -37,12 +39,35 @@ export async function sendMessage(
   text: string,
   options: { parseMode?: "HTML" | "Markdown"; disablePreview?: boolean } = {},
 ) {
+  // Раньше здесь был text.slice(0, 4000) — он рвал HTML посреди тега
+  // ("Can't find end tag corresponding to start tag a"). Длинное сообщение
+  // обязано нарезаться заранее через sendMessages/splitTelegramHtml.
+  if (text.length > 4096) {
+    throw new Error(
+      `Сообщение слишком длинное для одного sendMessage (${text.length} > 4096) — используйте sendMessages`,
+    );
+  }
   return call<{ message_id: number }>("sendMessage", {
     chat_id: chatId,
-    text: text.slice(0, 4000),
+    text,
     parse_mode: options.parseMode ?? "HTML",
     disable_web_page_preview: options.disablePreview ?? false,
   });
+}
+
+/** Отправка длинного HTML-сообщения несколькими частями (≤4000 симв. каждая),
+ *  с нарезкой, не разрывающей теги. */
+export async function sendMessages(
+  chatId: string,
+  text: string,
+  options: { parseMode?: "HTML" | "Markdown"; disablePreview?: boolean } = {},
+): Promise<number[]> {
+  const ids: number[] = [];
+  for (const chunk of splitTelegramHtml(text, 4000)) {
+    const message = await sendMessage(chatId, chunk, options);
+    ids.push(message.message_id);
+  }
+  return ids;
 }
 
 export async function setWebhook(url: string) {

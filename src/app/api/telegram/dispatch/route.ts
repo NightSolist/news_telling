@@ -1,6 +1,6 @@
 import { listDueSubscriptions, markSubscriptionSent } from "@/lib/server/store";
 import { buildServerDigest } from "@/lib/server/digest";
-import { isBotConfigured, sendMessage } from "@/lib/server/telegramBot";
+import { isBotConfigured, sendMessage, sendMessages } from "@/lib/server/telegramBot";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -34,7 +34,7 @@ export async function POST(request: Request) {
   const errors: string[] = [];
   for (const sub of due) {
     try {
-      await sendMessage(sub.chatId, html);
+      await sendMessages(sub.chatId, html);
       await markSubscriptionSent(sub.chatId);
       sent++;
     } catch (error) {

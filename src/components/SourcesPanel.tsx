@@ -53,10 +53,24 @@ export function SourcesPanel({
     const reader = new FileReader();
     reader.onload = () => {
       try {
-        const rows = parseSourcesFile(file.name, String(reader.result ?? ""));
+        const bytes = new Uint8Array(reader.result as ArrayBuffer);
+        let text = new TextDecoder("utf-8").decode(bytes);
+        // Excel на русской Windows сохраняет «CSV» в windows-1251:
+        // если UTF-8-разбор дал кучу � — пробуем windows-1251.
+        const bad = (text.match(/�/g) ?? []).length;
+        if (bad > 0 && bad * 500 > text.length) {
+          try {
+            const alt = new TextDecoder("windows-1251").decode(bytes);
+            if (!alt.includes("�")) text = alt;
+          } catch {
+            // windows-1251 не поддержан браузером — оставляем UTF-8.
+          }
+        }
+        const rows = parseSourcesFile(file.name, text);
         setImportRows(rows);
         setImportName(file.name);
         play(rows.some((r) => r.status === "ok") ? "success" : "alert");
+
       } catch (error) {
         setImportRows([
           {
@@ -74,7 +88,7 @@ export function SourcesPanel({
       setImportRows([{ line: 0, raw: "", status: "error", error: "Не удалось прочитать файл" }]);
       setImportName(file.name);
     };
-    reader.readAsText(file);
+    reader.readAsArrayBuffer(file);
   };
 
   const doImport = async () => {

@@ -12,6 +12,11 @@
 - Для вебхука бота — домен с HTTPS (нужен Telegram Bot API).
   Без HTTPS работает режим long-polling — домен не обязателен.
 
+> 🔒 **Сервер уже работает с другими сервисами?** Сначала пройдите чеклист
+> хардинга: [deploy/README.md](deploy/README.md) — новый пользователь,
+> закрытие root по SSH, фаервол (по шагам, с бэкапами и откатом,
+> без остановки существующих сервисов).
+
 ---
 
 ## 1. Вариант A — Docker Compose (рекомендуется)
@@ -36,6 +41,10 @@ docker compose ps                 # app, db, bot-poll, dispatcher — healthy
 curl -s localhost:3000/api/health # {"ok":true}
 curl -s localhost:3000/api/state | head -c 200
 ```
+
+> Схема БД создаётся автоматически при первом обращении
+> (`create table if not exists` в коде приложения) — отдельный
+> `drizzle-kit push` для compose не нужен.
 
 Готово: веб-сводка на `http://<ip>:3000`, бот отвечает на команды.
 

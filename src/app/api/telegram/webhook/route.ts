@@ -11,6 +11,7 @@ import {
   escapeHtml,
   isBotConfigured,
   sendMessage,
+  sendMessages,
   webhookSecret,
 } from "@/lib/server/telegramBot";
 
@@ -93,7 +94,7 @@ export async function POST(request: Request) {
           );
           break;
         }
-        await sendMessage(chatId, html);
+        await sendMessages(chatId, html);
         break;
       }
 

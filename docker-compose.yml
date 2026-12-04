@@ -34,6 +34,11 @@ services:
     restart: unless-stopped
     depends_on:
       - app
+    # В образ node:22-alpine кода нет — монтируем скрипты (иначе
+    # "Cannot find module" и цикл перезапуска с exit 1).
+    working_dir: /app
+    volumes:
+      - ./scripts:/app/scripts:ro
     environment:
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_POLL_SECRET: ${TELEGRAM_WEBHOOK_SECRET:-}
@@ -46,6 +51,9 @@ services:
     restart: unless-stopped
     depends_on:
       - app
+    working_dir: /app
+    volumes:
+      - ./scripts:/app/scripts:ro
     environment:
       APP_BASE_URL: http://app:3000
       CRON_SECRET: ${CRON_SECRET:-}
